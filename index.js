@@ -13,14 +13,10 @@ console.log = function () {
 //////////////////////////////////////////
 
 const fs = require('fs');
-const util = require('util');
-const { Readable } = require('stream');
-const { OpusEncoder } = require('@discordjs/opus');
+const OpusScript = require('opusscript');
 const https = require('https')
 const { Client, IntentsBitField } = require('discord.js')
 const { joinVoiceChannel, EndBehaviorType } = require('@discordjs/voice');
-const vosk = require('vosk');
-const witClient = require('node-witai-speech');
 const gspeech = require('@google-cloud/speech');
 
 //////////////////////////////////////////
@@ -65,7 +61,7 @@ const SETTINGS_FILE = 'settings.json';
 
 let DISCORD_TOK = null;
 let WITAI_TOK = null; 
-let SPEECH_METHOD = 'vosk'; // witai, google, vosk
+let SPEECH_METHOD = 'google'; // witai, google, vosk
 
 function loadConfig() {
     if (fs.existsSync(SETTINGS_FILE)) {
@@ -295,6 +291,13 @@ async function connect(msg, mapKey) {
 
 let recs = {}
 if (SPEECH_METHOD === 'vosk') {
+  let vosk;
+  try {
+    vosk = require('vosk');
+  } catch (error) {
+    throw new Error("SPEECH_METHOD is set to vosk, but the optional 'vosk' package is not installed. Install it with `npm i vosk` (Node 20 LTS recommended), or change SPEECH_METHOD to witai/google.");
+  }
+
   vosk.setLogLevel(-1);
   // MODELS: https://alphacephei.com/vosk/models
   recs = {
@@ -317,7 +320,7 @@ function speak_impl(voice_Connection, mapKey) {
       },
     });
 
-    const encoder = new OpusEncoder(48000, 2);
+    const encoder = new OpusScript(48000, 2, OpusScript.Application.AUDIO);
     let buffer  = []; 
     audioStream.on("data", chunk => { buffer.push( encoder.decode( chunk ) ) }); 
     audioStream.once("end", async () => { 
@@ -390,13 +393,22 @@ async function transcribe_witai(buffer) {
 
     try {
         console.log('transcribe_witai')
-        const extractSpeechIntent = util.promisify(witClient.extractSpeechIntent);
-        var stream = Readable.from(buffer);
-        const contenttype = "audio/raw;encoding=signed-integer;bits=16;rate=48k;endian=little"
-        const output = await extractSpeechIntent(WITAI_TOK, stream, contenttype)
+        const response = await fetch('https://api.wit.ai/speech?v=20230215', {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${WITAI_TOK}`,
+            'Content-Type': 'audio/raw;encoding=signed-integer;bits=16;rate=48k;endian=little',
+          },
+          body: buffer,
+        });
+
+        if (!response.ok) {
+          throw new Error(`Wit.ai request failed (${response.status}): ${await response.text()}`);
+        }
+
+        const output = await response.json();
         witAI_lastcallTS = Math.floor(new Date());
         console.log(output)
-        stream.destroy()
         if (output && '_text' in output && output._text.length)
             return output._text
         if (output && 'text' in output && output.text.length)
